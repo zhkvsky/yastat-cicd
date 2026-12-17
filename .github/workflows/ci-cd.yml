@@ -240,7 +240,7 @@ jobs:
           ./dist/yastat-sync -version
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: yastat-binaries
           path: |
@@ -307,7 +307,7 @@ jobs:
 
       - name: Upload Trivy report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trivy-container-report
           path: trivy-results.sarif

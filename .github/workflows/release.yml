@@ -105,7 +105,7 @@ jobs:
           PY
 
       - name: Upload Release Notes artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: RELEASE_NOTES.md
@@ -153,7 +153,7 @@ jobs:
           tar -C release-dist -czf "${STAGE}.tar.gz" "${STAGE}"
 
       - name: Upload platform release archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-asset-${{ matrix.goos }}-${{ matrix.goarch }}
           path: "*.tar.gz"

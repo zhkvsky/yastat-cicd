@@ -68,7 +68,7 @@ jobs:
 
       - name: Upload Gosec artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sast-gosec-report
           path: |
@@ -104,7 +104,7 @@ jobs:
 
       - name: Upload govulncheck report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: govulncheck-report
           path: govulncheck.txt
@@ -160,7 +160,7 @@ jobs:
 
       - name: Upload Gitleaks report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gitleaks-secret-report
           path: gitleaks.sarif
