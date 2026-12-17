@@ -26,3 +26,19 @@ func TestCurrentAndString(t *testing.T) {
 		t.Errorf("expected formatted string %q to contain commit %q", formatted, info.Commit)
 	}
 }
+
+func TestInfoString_CustomValues(t *testing.T) {
+	info := Info{
+		Version:     "v1.0.0",
+		Commit:      "abc1234",
+		BuildTime:   "2026-12-17T10:00:00Z",
+		Environment: "prod",
+	}
+
+	got := info.String()
+	expected := "yastat v1.0.0 (commit=abc1234, built=2026-12-17T10:00:00Z, env=prod)"
+
+	if got != expected {
+		t.Errorf("expected %q, got %q", expected, got)
+	}
+}
