@@ -38,7 +38,7 @@ jobs:
       issues_count: ${{ steps.lint_meta.outputs.issues_count }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go environment
         uses: ./.github/actions/setup-go-env
@@ -107,7 +107,7 @@ jobs:
       coverage: ${{ steps.cov.outputs.total }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go environment
         uses: ./.github/actions/setup-go-env
