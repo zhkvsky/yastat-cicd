@@ -2,10 +2,10 @@ name: "Setup Go Environment"
 description: "Composite action to install Go from go.mod with module caching"
 
 inputs:
-  go-version-file:
-    description: "Path to go.mod file"
+  go-version:
+    description: "Go version constraint (uses latest patched 1.27.x)"
     required: false
-    default: "go.mod"
+    default: "1.27.x"
   cache:
     description: "Enable Go module caching"
     required: false
@@ -17,7 +17,7 @@ runs:
     - name: Set up Go
       uses: actions/setup-go@v5
       with:
-        go-version-file: ${{ inputs.go-version-file }}
+        go-version: ${{ inputs.go-version }}
         cache: ${{ inputs.cache }}
 
     - name: Show Go toolchain version

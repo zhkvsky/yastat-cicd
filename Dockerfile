@@ -27,7 +27,7 @@ RUN go build -trimpath \
     -ldflags="-s -w -X yastat/internal/version.Version=${APP_VERSION} -X yastat/internal/version.Commit=${APP_COMMIT} -X yastat/internal/version.BuildTime=${BUILD_TIME} -X yastat/internal/version.Environment=${APP_ENV}" \
     -o /out/yastat-sync ./cmd/sync
 
-FROM alpine:3.21 AS runtime
+FROM alpine:3.23 AS runtime
 
 RUN apk add --no-cache ca-certificates tzdata && \
     addgroup -S yastat && adduser -S -G yastat yastat

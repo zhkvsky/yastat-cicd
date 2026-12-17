@@ -253,7 +253,7 @@ jobs:
   docker:
     name: "Docker Build, Trivy Scan & GHCR Push"
     needs: [prepare, build]
-    if: ${{ always() && !cancelled() && needs.prepare.outputs.container == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    if: ${{ always() && !cancelled() && needs.prepare.outputs.container == 'true' && (needs.build.result == 'success' || (needs.prepare.outputs.go_code == 'false' && needs.build.result == 'skipped')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -289,7 +289,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Scan Docker image with Trivy (CVE check)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: yastat:scan
           format: sarif

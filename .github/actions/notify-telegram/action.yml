@@ -101,6 +101,8 @@ runs:
                 fh.write("```\n\n")
 
         token = os.environ.get("TG_TOKEN", "").strip()
+        if token.startswith("bot"):
+            token = token[3:]
         chat_id = os.environ.get("TG_CHAT_ID", "").strip()
 
         if not token or not chat_id:
@@ -128,6 +130,9 @@ runs:
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")
             print(f"::warning::Telegram API returned HTTP {exc.code}: {err_body}")
+            if summary_path:
+                with open(summary_path, "a", encoding="utf-8") as fh:
+                    fh.write(f"> ⚠️ Telegram API error (HTTP {exc.code}): `{err_body}`\n")
             raise SystemExit(1)
         except Exception as exc:
             print(f"::warning::Failed to send Telegram notification: {exc}")

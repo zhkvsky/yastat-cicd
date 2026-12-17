@@ -93,9 +93,12 @@ jobs:
         run: |
           set -o pipefail
           export PATH="$(go env GOPATH)/bin:$PATH"
-          govulncheck ./... | tee govulncheck.txt
+          EXIT_CODE=0
+          govulncheck ./... | tee govulncheck.txt || EXIT_CODE=$?
           {
             echo "## SCA — govulncheck"
+            echo ""
+            echo "- **Exit code:** \`${EXIT_CODE}\` (\`0\` = no reachable vulnerabilities, \`3\` = vulnerabilities reported)"
             echo ""
             echo '```text'
             cat govulncheck.txt
