@@ -1,0 +1,168 @@
+name: "Reusable — Security (SAST, SCA, Secret Detection)"
+
+on:
+  workflow_call:
+    inputs:
+      upload_sarif:
+        description: "Upload SARIF reports to GitHub Security Code Scanning"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  sast-gosec:
+    name: "SAST — Gosec"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go environment
+        uses: ./.github/actions/setup-go-env
+
+      - name: Install gosec
+        run: go install github.com/securego/gosec/v2/cmd/gosec@latest
+
+      - name: Run gosec SAST scan
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gosec -no-fail -fmt=sarif -out=gosec.sarif ./...
+          gosec -no-fail -fmt=json -out=gosec.json ./...
+          python3 - <<'PY'
+          import json, os
+          with open("gosec.json", encoding="utf-8") as fh:
+              report = json.load(fh)
+          issues = report.get("Issues") or []
+          stats = report.get("Stats") or {}
+          high = [i for i in issues if i.get("severity") == "HIGH"]
+          summary = [
+              "## SAST — Gosec Security Scan",
+              "",
+              f"- **Files scanned:** {stats.get('files', 0)}",
+              f"- **Lines scanned:** {stats.get('lines', 0)}",
+              f"- **Total findings:** {len(issues)} (HIGH: {len(high)})",
+              "",
+          ]
+          if issues:
+              summary.append("| Rule | Severity | File | Details |")
+              summary.append("|---|---|---|---|")
+              for i in issues[:20]:
+                  summary.append(f"| `{i.get('rule_id')}` | {i.get('severity')} | `{i.get('file')}:{i.get('line')}` | {i.get('details')} |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("\n".join(summary) + "\n")
+          print(f"Gosec finished: {len(issues)} findings ({len(high)} HIGH)")
+          PY
+
+      - name: Upload Gosec SARIF to GitHub Security
+        if: ${{ inputs.upload_sarif }}
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: gosec.sarif
+          category: gosec-sast
+
+      - name: Upload Gosec artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sast-gosec-report
+          path: |
+            gosec.sarif
+            gosec.json
+          retention-days: 14
+
+  sca-govulncheck:
+    name: "SCA — govulncheck"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go environment
+        uses: ./.github/actions/setup-go-env
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      - name: Run govulncheck dependency vulnerability scan
+        run: |
+          set -o pipefail
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          govulncheck ./... | tee govulncheck.txt
+          {
+            echo "## SCA — govulncheck"
+            echo ""
+            echo '```text'
+            cat govulncheck.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload govulncheck report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: govulncheck-report
+          path: govulncheck.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  secret-detection-gitleaks:
+    name: "Secret Detection — Gitleaks"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks CLI
+        run: |
+          GITLEAKS_VER="8.24.2"
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo mv /tmp/gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Run Gitleaks secret scan
+        id: gitleaks
+        run: |
+          gitleaks detect \
+            --source . \
+            --config .gitleaks.toml \
+            --report-format sarif \
+            --report-path gitleaks.sarif \
+            --redact \
+            --verbose
+
+      - name: Write Gitleaks Job Summary
+        if: always()
+        run: |
+          {
+            echo "## Secret Detection — Gitleaks"
+            echo ""
+            echo "- **Scan outcome:** \`${{ steps.gitleaks.outcome }}\`"
+            echo "- **History depth:** Full git history (\`fetch-depth: 0\`)"
+            echo "- **Config:** \`.gitleaks.toml\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Gitleaks SARIF to GitHub Security
+        if: ${{ always() && inputs.upload_sarif && hashFiles('gitleaks.sarif') != '' }}
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks-secrets
+
+      - name: Upload Gitleaks report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-secret-report
+          path: gitleaks.sarif
+          if-no-files-found: ignore
+          retention-days: 14

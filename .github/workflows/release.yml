@@ -1,0 +1,220 @@
+name: "Release & Changelog"
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  changelog:
+    name: "Generate Release Notes from Commits"
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.notes.outputs.tag }}
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate categorized Release Notes
+        id: notes
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="${PREV_TAG}..${TAG}"
+          else
+            RANGE="${TAG}"
+          fi
+
+          python3 - "$TAG" "$PREV_TAG" "$RANGE" <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          tag, prev_tag, rev_range = sys.argv[1], sys.argv[2], sys.argv[3]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+
+          raw = subprocess.check_output(
+              ["git", "log", rev_range, "--pretty=format:%h|%s|%an"],
+              text=True,
+          ).strip()
+
+          buckets = {
+              "Features": [],
+              "Bug Fixes": [],
+              "CI/CD & DevOps": [],
+              "Documentation": [],
+              "Other Changes": [],
+          }
+
+          for line in raw.splitlines():
+              if not line.strip():
+                  continue
+              sha, subject, author = line.split("|", 2)
+              item = f"- {subject} (`{sha}`, @{author})"
+              lower = subject.lower()
+              if lower.startswith("feat"):
+                  buckets["Features"].append(item)
+              elif lower.startswith("fix"):
+                  buckets["Bug Fixes"].append(item)
+              elif lower.startswith(("ci", "build", "chore(ci)", "ops")):
+                  buckets["CI/CD & DevOps"].append(item)
+              elif lower.startswith("docs"):
+                  buckets["Documentation"].append(item)
+              else:
+                  buckets["Other Changes"].append(item)
+
+          md = [
+              f"## YaStat {tag}",
+              "",
+              f"Automated release built from commit `{os.environ['GITHUB_SHA'][:7]}`.",
+              "",
+          ]
+          for heading, items in buckets.items():
+              if items:
+                  md.append(f"### {heading}")
+                  md.extend(items)
+                  md.append("")
+
+          if prev_tag:
+              md.append(f"**Full Changelog**: {server}/{repo}/compare/{prev_tag}...{tag}")
+          else:
+              md.append(f"**Commits**: {server}/{repo}/commits/{tag}")
+
+          content = "\n".join(md) + "\n"
+          with open("RELEASE_NOTES.md", "w", encoding="utf-8") as fh:
+              fh.write(content)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(content)
+          PY
+
+      - name: Upload Release Notes artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: RELEASE_NOTES.md
+          retention-days: 30
+
+  build-release-assets:
+    name: "Cross-Compile (${{ matrix.goos }}/${{ matrix.goarch }})"
+    needs: [changelog]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go environment
+        uses: ./.github/actions/setup-go-env
+
+      - name: Build release archive
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          RELEASE_TAG: ${{ needs.changelog.outputs.tag }}
+        run: |
+          BUILD_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          LDFLAGS="-s -w -X yastat/internal/version.Version=${RELEASE_TAG} -X yastat/internal/version.Commit=${SHORT_SHA} -X yastat/internal/version.BuildTime=${BUILD_TIME} -X yastat/internal/version.Environment=production"
+
+          STAGE="yastat_${RELEASE_TAG}_${GOOS}_${GOARCH}"
+          mkdir -p "release-dist/${STAGE}"
+
+          go build -trimpath -ldflags "${LDFLAGS}" -o "release-dist/${STAGE}/yastat-server" ./cmd/server
+          go build -trimpath -ldflags "${LDFLAGS}" -o "release-dist/${STAGE}/yastat-sync" ./cmd/sync
+          cp -r web init.sql .env.example LICENSE README.md "release-dist/${STAGE}/"
+
+          tar -C release-dist -czf "${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Upload platform release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-asset-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: "*.tar.gz"
+          retention-days: 14
+
+  publish-github-release:
+    name: "Publish GitHub Release"
+    needs: [changelog, build-release-assets]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release notes and archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-bundle
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-bundle
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.changelog.outputs.tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" \
+              --title "YaStat ${RELEASE_TAG}" \
+              --notes-file release-bundle/RELEASE_NOTES.md
+            gh release upload "$RELEASE_TAG" release-bundle/*.tar.gz release-bundle/SHA256SUMS.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              release-bundle/*.tar.gz release-bundle/SHA256SUMS.txt \
+              --title "YaStat ${RELEASE_TAG}" \
+              --notes-file release-bundle/RELEASE_NOTES.md
+          fi
+
+  notify-release:
+    name: "Notify Telegram — New Release"
+    needs: [changelog, publish-github-release]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Send release notification
+        uses: ./.github/actions/notify-telegram
+        with:
+          telegram_bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          telegram_chat_id: ${{ secrets.TELEGRAM_CHAT_ID }}
+          status: ${{ needs.publish-github-release.result }}
+          title: "YaStat GitHub Release Published"
+          release_version: ${{ needs.changelog.outputs.tag }}
+          deploy_environments: "GitHub Releases"
+          deploy_status: ${{ needs.publish-github-release.result }}
+          details: |
+            • Release Tag: `${{ needs.changelog.outputs.tag }}`
+            • Release Page: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.changelog.outputs.tag }}

@@ -1,0 +1,135 @@
+name: "Notify Telegram (Markdown)"
+description: "Format CI/CD status, release version, and deploy status as Markdown and send via Telegram Bot webhook"
+
+inputs:
+  telegram_bot_token:
+    description: "Telegram Bot API token"
+    required: false
+    default: ""
+  telegram_chat_id:
+    description: "Telegram target chat or channel ID"
+    required: false
+    default: ""
+  status:
+    description: "Overall pipeline status (success, failure, cancelled)"
+    required: true
+  title:
+    description: "Notification header title"
+    required: true
+  release_version:
+    description: "Release or build version"
+    required: false
+    default: "dev"
+  deploy_environments:
+    description: "Comma-separated or JSON list of deployed environments"
+    required: false
+    default: "none"
+  deploy_status:
+    description: "Deploy stage status"
+    required: false
+    default: "skipped"
+  details:
+    description: "Additional per-job details lines"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Render Markdown report and dispatch Telegram webhook
+      shell: bash
+      env:
+        TG_TOKEN: ${{ inputs.telegram_bot_token }}
+        TG_CHAT_ID: ${{ inputs.telegram_chat_id }}
+        NOTIFY_STATUS: ${{ inputs.status }}
+        NOTIFY_TITLE: ${{ inputs.title }}
+        RELEASE_VERSION: ${{ inputs.release_version }}
+        DEPLOY_ENVS: ${{ inputs.deploy_environments }}
+        DEPLOY_STATUS: ${{ inputs.deploy_status }}
+        NOTIFY_DETAILS: ${{ inputs.details }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        import urllib.error
+        import urllib.request
+
+        status = os.environ.get("NOTIFY_STATUS", "unknown").lower()
+        emoji = {"success": "✅", "failure": "❌", "cancelled": "⚠️"}.get(status, "ℹ️")
+        title = os.environ.get("NOTIFY_TITLE", "CI/CD Pipeline")
+        repo = os.environ.get("GITHUB_REPOSITORY", "unknown")
+        ref_name = os.environ.get("GITHUB_REF_NAME", "unknown")
+        sha = os.environ.get("GITHUB_SHA", "")[:7]
+        actor = os.environ.get("GITHUB_ACTOR", "unknown")
+        event_name = os.environ.get("GITHUB_EVENT_NAME", "unknown")
+        run_id = os.environ.get("GITHUB_RUN_ID", "")
+        run_num = os.environ.get("GITHUB_RUN_NUMBER", "")
+        server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+        run_url = f"{server_url}/{repo}/actions/runs/{run_id}"
+        version = os.environ.get("RELEASE_VERSION", "dev")
+        deploy_envs = os.environ.get("DEPLOY_ENVS", "none")
+        deploy_status = os.environ.get("DEPLOY_STATUS", "skipped")
+        details = os.environ.get("NOTIFY_DETAILS", "").strip()
+
+        def md_escape(text: str) -> str:
+            return text.replace("_", "\\_").replace("*", "\\*").replace("`", "\\`")
+
+        lines = [
+            f"{emoji} *{md_escape(title)} — {status.upper()}*",
+            "",
+            f"*Repository:* `{repo}`",
+            f"*Ref / Event:* `{ref_name}` (`{event_name}`)",
+            f"*Commit:* `{sha}` by `{actor}` (run `#{run_num}`)",
+            f"*Release Version:* `{version}`",
+            f"*Deploy:* `{deploy_status}` (envs: `{deploy_envs}`)",
+        ]
+        if details:
+            lines.append("")
+            lines.append("*Stages:*")
+            lines.append(details)
+
+        lines.append("")
+        lines.append(f"[Open Workflow Run]({run_url})")
+        message = "\n".join(lines)
+
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as fh:
+                fh.write("## Telegram Notification Preview (Markdown)\n\n")
+                fh.write("```markdown\n")
+                fh.write(message + "\n")
+                fh.write("```\n\n")
+
+        token = os.environ.get("TG_TOKEN", "").strip()
+        chat_id = os.environ.get("TG_CHAT_ID", "").strip()
+
+        if not token or not chat_id:
+            print("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not configured; skipped HTTP dispatch (preview written to Job Summary).")
+            raise SystemExit(0)
+
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
+        payload = json.dumps({
+            "chat_id": chat_id,
+            "text": message,
+            "parse_mode": "Markdown",
+            "disable_web_page_preview": True,
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                body = resp.read().decode("utf-8")
+                print(f"Telegram notification sent successfully (HTTP {resp.status}): {body[:200]}")
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            print(f"::warning::Telegram API returned HTTP {exc.code}: {err_body}")
+            raise SystemExit(1)
+        except Exception as exc:
+            print(f"::warning::Failed to send Telegram notification: {exc}")
+            raise SystemExit(1)
+        PY

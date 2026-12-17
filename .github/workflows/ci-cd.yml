@@ -1,0 +1,387 @@
+name: "CI/CD Pipeline"
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+      - "feature/*"
+      - "release/*"
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches:
+      - main
+      - master
+      - develop
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Target deployment environment (auto uses branch/tag rules)"
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - dev
+          - test
+          - prod
+          - all
+      force_deploy:
+        description: "Force deploy even if vars.ENABLE_DEPLOY is false"
+        required: false
+        type: boolean
+        default: false
+      skip_security:
+        description: "Skip security stage for quick iteration"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+  pull-requests: write
+  checks: write
+  security-events: write
+  deployments: write
+  actions: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  APP_NAME: yastat
+  REGISTRY: ghcr.io
+
+jobs:
+  prepare:
+    name: "Prepare — Paths, Version & Rules"
+    runs-on: ubuntu-latest
+    outputs:
+      go_code: ${{ steps.resolve.outputs.go_code }}
+      container: ${{ steps.resolve.outputs.container }}
+      docs_only: ${{ steps.resolve.outputs.docs_only }}
+      app_version: ${{ steps.resolve.outputs.app_version }}
+      deploy_envs: ${{ steps.resolve.outputs.deploy_envs }}
+      deploy_envs_label: ${{ steps.resolve.outputs.deploy_envs_label }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed files/directories
+        id: filter
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') && github.event.before != '0000000000000000000000000000000000000000') }}
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            go_code:
+              - 'cmd/**'
+              - 'internal/**'
+              - 'go.mod'
+              - 'go.sum'
+              - '.golangci.yml'
+              - 'Makefile'
+              - '.github/workflows/**'
+              - '.github/actions/**'
+            container:
+              - 'Dockerfile'
+              - 'docker-compose.yaml'
+              - 'web/**'
+              - 'cmd/**'
+              - 'internal/**'
+              - 'init.sql'
+            docs:
+              - 'docs/**'
+              - 'README.md'
+
+      - name: Resolve version, path flags & matrix deploy targets
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          FULL_REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          FILTER_GO: ${{ steps.filter.outputs.go_code }}
+          FILTER_CONTAINER: ${{ steps.filter.outputs.container }}
+          FILTER_DOCS: ${{ steps.filter.outputs.docs }}
+          INPUT_TARGET_ENV: ${{ inputs.target_env }}
+          VAR_DEPLOY_OVERRIDE: ${{ vars.DEPLOY_TARGETS_OVERRIDE }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+
+          # Determine release / build version (Requirement 1.4 & 3.2)
+          if [[ "$FULL_REF" == refs/tags/v* ]]; then
+            APP_VERSION="$REF_NAME"
+          else
+            APP_VERSION="0.0.0-${REF_NAME//\//-}.${GITHUB_RUN_NUMBER}+${SHORT_SHA}"
+          fi
+
+          # Determine path-based execution flags (Requirement 7.2)
+          if [[ "$EVENT_NAME" == "workflow_dispatch" || "$FULL_REF" == refs/tags/v* || "$BEFORE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+            GO_CODE="true"
+            CONTAINER="true"
+            DOCS_ONLY="false"
+          else
+            GO_CODE="${FILTER_GO:-false}"
+            CONTAINER="${FILTER_CONTAINER:-false}"
+            if [[ "$GO_CODE" == "false" && "$CONTAINER" == "false" && "${FILTER_DOCS:-false}" == "true" ]]; then
+              DOCS_ONLY="true"
+            else
+              DOCS_ONLY="false"
+            fi
+          fi
+
+          # Determine matrix deploy environments based on branch, tag, env var, or dispatch input (Requirements 4.4, 7.1, 7.3)
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$INPUT_TARGET_ENV" && "$INPUT_TARGET_ENV" != "auto" ]]; then
+            case "$INPUT_TARGET_ENV" in
+              all) DEPLOY_ENVS='["dev","test","prod"]' ;;
+              dev) DEPLOY_ENVS='["dev"]' ;;
+              test) DEPLOY_ENVS='["test"]' ;;
+              prod) DEPLOY_ENVS='["prod"]' ;;
+            esac
+          elif [[ -n "$VAR_DEPLOY_OVERRIDE" ]]; then
+            DEPLOY_ENVS="$VAR_DEPLOY_OVERRIDE"
+          elif [[ "$FULL_REF" == refs/tags/v* ]]; then
+            DEPLOY_ENVS='["prod"]'
+          elif [[ "$FULL_REF" == "refs/heads/main" || "$FULL_REF" == "refs/heads/master" ]]; then
+            DEPLOY_ENVS='["dev","test"]'
+          elif [[ "$FULL_REF" == refs/heads/release/* ]]; then
+            DEPLOY_ENVS='["test"]'
+          elif [[ "$FULL_REF" == "refs/heads/develop" || "$FULL_REF" == refs/heads/feature/* ]]; then
+            DEPLOY_ENVS='["dev"]'
+          else
+            DEPLOY_ENVS='[]'
+          fi
+
+          DEPLOY_LABEL=$(python3 -c "import json; print(', '.join(json.loads('$DEPLOY_ENVS')) or 'none')")
+
+          echo "go_code=${GO_CODE}" >> "$GITHUB_OUTPUT"
+          echo "container=${CONTAINER}" >> "$GITHUB_OUTPUT"
+          echo "docs_only=${DOCS_ONLY}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "deploy_envs=${DEPLOY_ENVS}" >> "$GITHUB_OUTPUT"
+          echo "deploy_envs_label=${DEPLOY_LABEL}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## 🧭 Pipeline Plan"
+            echo ""
+            echo "| Parameter | Value |"
+            echo "|---|---|"
+            echo "| **App Version** | \`${APP_VERSION}\` |"
+            echo "| **Event / Ref** | \`${EVENT_NAME}\` / \`${REF_NAME}\` |"
+            echo "| **Go Code Changed** | \`${GO_CODE}\` |"
+            echo "| **Container Changed** | \`${CONTAINER}\` |"
+            echo "| **Target Deploy Matrix** | \`${DEPLOY_ENVS}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  quality:
+    name: "Quality (Lint & Unit Tests)"
+    needs: [prepare]
+    if: ${{ needs.prepare.outputs.go_code == 'true' }}
+    uses: ./.github/workflows/_reusable-quality.yml
+    with:
+      run_tests: true
+      allow_main_tests: false
+
+  security:
+    name: "Security (SAST, SCA, Secrets)"
+    needs: [prepare]
+    if: ${{ (needs.prepare.outputs.go_code == 'true' || needs.prepare.outputs.container == 'true') && vars.ENABLE_SECURITY_SCAN != 'false' && inputs.skip_security != true }}
+    uses: ./.github/workflows/_reusable-security.yml
+    with:
+      upload_sarif: true
+
+  build:
+    name: "Build Go Binaries & Artifacts"
+    needs: [prepare, quality, security]
+    if: ${{ always() && !cancelled() && needs.prepare.outputs.go_code == 'true' && (needs.quality.result == 'success' || needs.quality.result == 'skipped') && (needs.security.result == 'success' || needs.security.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+      GOOS: linux
+      GOARCH: amd64
+      APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go environment
+        uses: ./.github/actions/setup-go-env
+
+      - name: Build yastat-server and yastat-sync
+        run: |
+          mkdir -p dist
+          BUILD_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          LDFLAGS="-s -w -X yastat/internal/version.Version=${APP_VERSION} -X yastat/internal/version.Commit=${SHORT_SHA} -X yastat/internal/version.BuildTime=${BUILD_TIME} -X yastat/internal/version.Environment=${GITHUB_REF_NAME}"
+
+          go build -trimpath -ldflags "${LDFLAGS}" -o dist/yastat-server ./cmd/server
+          go build -trimpath -ldflags "${LDFLAGS}" -o dist/yastat-sync ./cmd/sync
+
+          (cd dist && sha256sum yastat-server yastat-sync > SHA256SUMS.txt)
+
+          cat <<EOF > dist/build-metadata.json
+          {
+            "app": "${APP_NAME}",
+            "version": "${APP_VERSION}",
+            "commit": "${GITHUB_SHA}",
+            "ref": "${GITHUB_REF_NAME}",
+            "build_time": "${BUILD_TIME}",
+            "run_number": "${GITHUB_RUN_NUMBER}"
+          }
+          EOF
+
+          ./dist/yastat-server -version
+          ./dist/yastat-sync -version
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: yastat-binaries
+          path: |
+            dist/yastat-server
+            dist/yastat-sync
+            dist/SHA256SUMS.txt
+            dist/build-metadata.json
+          retention-days: 14
+
+  docker:
+    name: "Docker Build, Trivy Scan & GHCR Push"
+    needs: [prepare, build]
+    if: ${{ always() && !cancelled() && needs.prepare.outputs.container == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract Docker metadata (tags & OCI labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build Docker image locally for security scanning
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: yastat:scan
+          build-args: |
+            APP_VERSION=${{ needs.prepare.outputs.app_version }}
+            APP_COMMIT=${{ github.sha }}
+            APP_ENV=${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan Docker image with Trivy (CVE check)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: yastat:scan
+          format: sarif
+          output: trivy-results.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+
+      - name: Upload Trivy SARIF to GitHub Security
+        if: always() && hashFiles('trivy-results.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-container
+
+      - name: Upload Trivy report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-container-report
+          path: trivy-results.sarif
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push Docker image to GHCR
+        if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ needs.prepare.outputs.app_version }}
+            APP_COMMIT=${{ github.sha }}
+            APP_ENV=${{ github.ref_name }}
+          cache-from: type=gha
+
+  deploy:
+    name: "Deploy"
+    needs: [prepare, build, docker]
+    # Requirements 2.1, 4.4, 7.1, 7.3
+    if: ${{ always() && !cancelled() && github.event_name != 'pull_request' && needs.build.result == 'success' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') && (vars.ENABLE_DEPLOY != 'false' || inputs.force_deploy == true) && needs.prepare.outputs.deploy_envs != '[]' }}
+    uses: ./.github/workflows/_reusable-deploy.yml
+    with:
+      environments: ${{ needs.prepare.outputs.deploy_envs }}
+      release_version: ${{ needs.prepare.outputs.app_version }}
+      artifact_name: yastat-binaries
+
+  notify:
+    name: "Notify Telegram (Markdown)"
+    needs: [prepare, quality, security, build, docker, deploy]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository for composite action
+        uses: actions/checkout@v4
+
+      - name: Compute overall status
+        id: calc
+        run: |
+          RESULTS="${{ needs.prepare.result }} ${{ needs.quality.result }} ${{ needs.security.result }} ${{ needs.build.result }} ${{ needs.docker.result }} ${{ needs.deploy.result }}"
+          if [[ "$RESULTS" == *"failure"* ]]; then
+            OVERALL="failure"
+          elif [[ "$RESULTS" == *"cancelled"* ]]; then
+            OVERALL="cancelled"
+          else
+            OVERALL="success"
+          fi
+          echo "overall=${OVERALL}" >> "$GITHUB_OUTPUT"
+
+      - name: Send Telegram Markdown notification
+        uses: ./.github/actions/notify-telegram
+        with:
+          telegram_bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          telegram_chat_id: ${{ secrets.TELEGRAM_CHAT_ID }}
+          status: ${{ steps.calc.outputs.overall }}
+          title: "YaStat CI/CD Pipeline"
+          release_version: ${{ needs.prepare.outputs.app_version || 'n/a' }}
+          deploy_environments: ${{ needs.prepare.outputs.deploy_envs_label || 'none' }}
+          deploy_status: ${{ needs.deploy.result }}
+          details: |
+            • Quality: `${{ needs.quality.result }}`
+            • Security: `${{ needs.security.result }}`
+            • Build: `${{ needs.build.result }}`
+            • Docker & Trivy: `${{ needs.docker.result }}`
+            • Deploy: `${{ needs.deploy.result }}`

@@ -1,0 +1,120 @@
+name: "Reusable — Matrix Deploy (dev / test / prod)"
+
+on:
+  workflow_call:
+    inputs:
+      environments:
+        description: "JSON array of target environments (e.g. '[\"dev\",\"test\"]')"
+        required: true
+        type: string
+      release_version:
+        description: "Release or build version being deployed"
+        required: true
+        type: string
+      artifact_name:
+        description: "Build artifact name to download"
+        required: false
+        type: string
+        default: "yastat-binaries"
+
+permissions:
+  contents: read
+  deployments: write
+
+jobs:
+  deploy:
+    name: "Deploy → ${{ matrix.environment }}"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: ${{ fromJSON(inputs.environments) }}
+    environment:
+      name: ${{ matrix.environment }}
+      url: https://${{ matrix.environment }}.yastat.example.com
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ./deploy-bundle
+
+      - name: Verify artifact integrity & smoke-test binaries
+        run: |
+          cd deploy-bundle
+          ls -la
+          sha256sum -c SHA256SUMS.txt
+          chmod +x yastat-server yastat-sync
+          ./yastat-server -version
+          ./yastat-sync -version
+
+      - name: Execute deployment stub for ${{ matrix.environment }}
+        env:
+          TARGET_ENV: ${{ matrix.environment }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          DEPLOY_URL: https://${{ matrix.environment }}.yastat.example.com
+        run: |
+          case "$TARGET_ENV" in
+            dev)
+              REPLICAS=1
+              LOG_LEVEL="debug"
+              ;;
+            test)
+              REPLICAS=2
+              LOG_LEVEL="info"
+              ;;
+            prod)
+              REPLICAS=3
+              LOG_LEVEL="warn"
+              ;;
+            *)
+              REPLICAS=1
+              LOG_LEVEL="info"
+              ;;
+          esac
+
+          DEPLOYED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SERVER_VER=$(./deploy-bundle/yastat-server -version)
+
+          echo "Deploying YaStat ${RELEASE_VERSION} to environment=${TARGET_ENV} (replicas=${REPLICAS}, log_level=${LOG_LEVEL})..."
+          echo "Verified binary: ${SERVER_VER}"
+
+          cat <<EOF > "deploy-status-${TARGET_ENV}.json"
+          {
+            "application": "yastat",
+            "environment": "${TARGET_ENV}",
+            "release_version": "${RELEASE_VERSION}",
+            "binary_version": "${SERVER_VER}",
+            "commit": "${GITHUB_SHA}",
+            "ref": "${GITHUB_REF_NAME}",
+            "replicas": ${REPLICAS},
+            "log_level": "${LOG_LEVEL}",
+            "url": "${DEPLOY_URL}",
+            "status": "deployed",
+            "deployed_at": "${DEPLOYED_AT}",
+            "actor": "${GITHUB_ACTOR}"
+          }
+          EOF
+
+          cat "deploy-status-${TARGET_ENV}.json"
+
+          {
+            echo "## 🚀 Deployment Status — \`${TARGET_ENV}\`"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| **Environment** | \`${TARGET_ENV}\` |"
+            echo "| **Release Version** | \`${RELEASE_VERSION}\` |"
+            echo "| **Verified Binary** | \`${SERVER_VER}\` |"
+            echo "| **Status** | ✅ \`deployed\` |"
+            echo "| **Replicas / Log Level** | \`${REPLICAS}\` / \`${LOG_LEVEL}\` |"
+            echo "| **Target URL** | ${DEPLOY_URL} |"
+            echo "| **Timestamp (UTC)** | \`${DEPLOYED_AT}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload deployment status artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-status-${{ matrix.environment }}
+          path: deploy-status-${{ matrix.environment }}.json
+          retention-days: 30

@@ -1,0 +1,90 @@
+name: "Scheduled Nightly Security & Health Audit"
+
+on:
+  schedule:
+    # Requirement 7.4: daily nightly run at 03:00 UTC
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+  pull-requests: read
+  checks: write
+
+jobs:
+  nightly-quality:
+    name: "Nightly Full Quality & Unit Tests"
+    uses: ./.github/workflows/_reusable-quality.yml
+    with:
+      run_tests: true
+      allow_main_tests: true
+
+  nightly-security:
+    name: "Nightly Security Audit (Gosec, govulncheck, Gitleaks)"
+    uses: ./.github/workflows/_reusable-security.yml
+    with:
+      upload_sarif: true
+
+  dependency-audit:
+    name: "Check Outdated Go Dependencies"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go environment
+        uses: ./.github/actions/setup-go-env
+
+      - name: List available module updates
+        run: |
+          go list -m -u all > deps-audit.txt
+          {
+            echo "## 📦 Go Dependencies Audit"
+            echo ""
+            echo '```text'
+            cat deps-audit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload dependency audit artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-deps-audit
+          path: deps-audit.txt
+          retention-days: 14
+
+  notify-nightly:
+    name: "Notify Telegram — Nightly Audit"
+    needs: [nightly-quality, nightly-security, dependency-audit]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute audit status
+        id: calc
+        run: |
+          RESULTS="${{ needs.nightly-quality.result }} ${{ needs.nightly-security.result }} ${{ needs.dependency-audit.result }}"
+          if [[ "$RESULTS" == *"failure"* ]]; then
+            echo "overall=failure" >> "$GITHUB_OUTPUT"
+          else
+            echo "overall=success" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Send nightly audit notification
+        uses: ./.github/actions/notify-telegram
+        with:
+          telegram_bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          telegram_chat_id: ${{ secrets.TELEGRAM_CHAT_ID }}
+          status: ${{ steps.calc.outputs.overall }}
+          title: "YaStat Nightly Scheduled Audit"
+          release_version: "scheduled-${{ github.run_number }}"
+          deploy_environments: "none (audit only)"
+          deploy_status: "n/a"
+          details: |
+            • Full Tests & Lint: `${{ needs.nightly-quality.result }}` (coverage: `${{ needs.nightly-quality.outputs.coverage || 'n/a' }}`)
+            • Security (SAST/SCA/Secrets): `${{ needs.nightly-security.result }}`
+            • Dependency Audit: `${{ needs.dependency-audit.result }}`
