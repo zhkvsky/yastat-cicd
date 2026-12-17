@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YaStat — Аналитика и аудит Яндекс 360</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        slate: {
+                            850: '#151e32',
+                            950: '#0b1120'
+                        }
+                    }
+                }
+            }
+        };
+
+        // Apply saved theme before first paint to avoid flicker
+        if (localStorage.getItem('yastat-theme') === 'dark') {
+            document.documentElement.classList.add('dark');
+        }
+    </script>
+    <style>
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        .dark ::-webkit-scrollbar-thumb { background: #334155; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen font-sans antialiased">
+
+<!-- Top navigation bar and global date filter -->
+<header class="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <!-- Brand logo -->
+        <a href="/" class="flex items-center gap-2.5 select-none">
+            <svg class="w-7 h-7 text-blue-600 dark:text-blue-500 shrink-0" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                <rect x="2" y="2" width="24" height="24" rx="6" class="fill-blue-600/10 dark:fill-blue-500/15 stroke-current" stroke-width="1.75"/>
+                <rect x="7.5" y="14" width="3" height="6.5" rx="1" fill="currentColor"/>
+                <rect x="12.5" y="9.5" width="3" height="11" rx="1" fill="currentColor"/>
+                <rect x="17.5" y="12" width="3" height="8.5" rx="1" fill="currentColor"/>
+            </svg>
+            <div class="flex items-baseline gap-2.5">
+                    <span class="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                        Ya<span class="text-blue-600 dark:text-blue-500">Stat</span>
+                    </span>
+                <span class="hidden sm:inline text-xs text-slate-400 dark:text-slate-500 border-l border-slate-200 dark:border-slate-800 pl-2.5">
+                        Яндекс 360
+                    </span>
+            </div>
+        </a>
+
+        <!-- Date range inputs and theme switch -->
+        <div class="flex flex-wrap items-center gap-2 sm:gap-2.5">
+            <div class="flex items-center gap-2 bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5">
+                <label for="filter-from" class="text-xs text-slate-500 dark:text-slate-400">С</label>
+                <input type="date" id="filter-from" class="bg-transparent text-sm text-slate-900 dark:text-white [color-scheme:light] dark:[color-scheme:dark] focus:outline-none">
+            </div>
+            <div class="flex items-center gap-2 bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5">
+                <label for="filter-to" class="text-xs text-slate-500 dark:text-slate-400">По</label>
+                <input type="date" id="filter-to" class="bg-transparent text-sm text-slate-900 dark:text-white [color-scheme:light] dark:[color-scheme:dark] focus:outline-none">
+            </div>
+            <button id="btn-apply-dates" class="bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-medium text-sm px-4 py-1.5 rounded-lg transition cursor-pointer">
+                Применить
+            </button>
+            <button id="btn-reset-dates" class="bg-white hover:bg-slate-100 dark:bg-slate-850 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-sm px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 transition cursor-pointer">
+                Сбросить
+            </button>
+
+            <!-- Light/Dark theme toggle switch -->
+            <div class="pl-2.5 ml-0.5 border-l border-slate-200 dark:border-slate-800 flex items-center">
+                <button
+                        id="theme-toggle"
+                        type="button"
+                        role="switch"
+                        aria-checked="false"
+                        title="Переключить тему"
+                        class="relative inline-flex h-7 w-14 shrink-0 cursor-pointer items-center rounded-full border border-slate-300 dark:border-slate-700 bg-slate-200 dark:bg-slate-800 p-0.5 transition-colors duration-200 focus:outline-none"
+                >
+                    <span class="sr-only">Переключить тему</span>
+                    <span
+                            id="theme-toggle-knob"
+                            class="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 shadow-sm transform transition-transform duration-200 translate-x-0 dark:translate-x-[28px]"
+                    >
+                            <!-- Sun icon for light mode -->
+                            <svg id="theme-icon-sun" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="12" cy="12" r="4"/>
+                                <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>
+                            </svg>
+                        <!-- Moon icon for dark mode -->
+                            <svg id="theme-icon-moon" class="w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+                            </svg>
+                        </span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Section navigation tabs -->
+    <nav class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex gap-6 border-t border-slate-100 dark:border-slate-800/80">
+        <button id="tab-overview" class="py-2.5 text-sm font-medium border-b-2 border-blue-600 text-blue-600 dark:border-blue-500 dark:text-blue-400 transition cursor-pointer">
+            Обзор и сотрудники
+        </button>
+        <button id="tab-audit" class="py-2.5 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition cursor-pointer">
+            Аудит-логи безопасности
+        </button>
+    </nav>
+</header>
+
+<!-- Main page content -->
+<main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+
+    <!-- View 1: Overview, charts, and employees table -->
+    <div id="view-overview" class="space-y-6">
+
+        <!-- KPI summary cards -->
+        <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between">
+                <div>
+                    <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Активные сотрудники</span>
+                    <div class="mt-2 flex items-baseline gap-2 tabular-nums">
+                        <span id="kpi-active-users" class="text-2xl font-semibold text-slate-900 dark:text-white">—</span>
+                        <span id="kpi-total-users" class="text-xs text-slate-500 dark:text-slate-400">из —</span>
+                    </div>
+                </div>
+                <p id="kpi-users-pct" class="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    Вовлечённость: —%
+                </p>
+            </div>
+
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="w-2 h-2 rounded-full bg-orange-600"></span>
+                        <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Почта — отправлено</span>
+                    </div>
+                    <div class="mt-2 flex items-baseline gap-1.5 tabular-nums">
+                        <span id="kpi-mail-sent" class="text-2xl font-semibold text-slate-900 dark:text-white">—</span>
+                        <span class="text-xs text-slate-400">писем</span>
+                    </div>
+                </div>
+                <p id="kpi-mail-details" class="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    Получ.: — • Прочит.: — • Отв.: —
+                </p>
+            </div>
+
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="w-2 h-2 rounded-full bg-blue-600"></span>
+                        <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Диск — загружено</span>
+                    </div>
+                    <div class="mt-2 flex items-baseline gap-1.5 tabular-nums">
+                        <span id="kpi-disk-uploaded" class="text-2xl font-semibold text-slate-900 dark:text-white">—</span>
+                        <span class="text-xs text-slate-400">файлов</span>
+                    </div>
+                </div>
+                <p id="kpi-disk-details" class="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    Скач.: — • Просм.: —
+                </p>
+            </div>
+
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                        <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Мессенджер — звонки</span>
+                    </div>
+                    <div class="mt-2 flex items-baseline gap-1.5 tabular-nums">
+                        <span id="kpi-messenger-calls" class="text-2xl font-semibold text-slate-900 dark:text-white">—</span>
+                    </div>
+                </div>
+                <p id="kpi-messenger-details" class="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    Чатов: — • Каналов: —
+                </p>
+            </div>
+
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="w-2 h-2 rounded-full bg-violet-500"></span>
+                        <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Телемост — длительность</span>
+                    </div>
+                    <div class="mt-2 flex items-baseline gap-1.5 tabular-nums">
+                        <span id="kpi-telemost-minutes" class="text-2xl font-semibold text-slate-900 dark:text-white">—</span>
+                        <span class="text-xs text-slate-400">мин.</span>
+                    </div>
+                </div>
+                <p id="kpi-telemost-details" class="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    Встреч: — • Ср.: —м • Эфиров: —
+                </p>
+            </div>
+        </section>
+
+        <!-- Charts section -->
+        <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+                <h2 class="text-sm font-semibold text-slate-900 dark:text-white mb-3">Динамика операций по дням</h2>
+                <div id="chart-daily" class="min-h-[300px]"></div>
+            </div>
+
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between">
+                <h2 class="text-sm font-semibold text-slate-900 dark:text-white mb-2">Распределение по сервисам</h2>
+                <div id="chart-donut" class="min-h-[290px] flex items-center justify-center"></div>
+            </div>
+        </section>
+
+        <!-- Employees table -->
+        <section class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <h2 class="text-sm font-semibold text-slate-900 dark:text-white">Сотрудники организации</h2>
+                <div class="w-full sm:w-80">
+                    <input
+                            type="text"
+                            id="users-search"
+                            placeholder="Поиск по ФИО, логину или ID..."
+                            class="w-full bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-lg px-3.5 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+                    >
+                </div>
+            </div>
+
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead>
+                    <tr class="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-850/60">
+                        <th class="py-3 px-5">Сотрудник</th>
+                        <th class="py-3 px-4">Роль</th>
+                        <th class="py-3 px-4 text-right">Письма (отпр. / получ.)</th>
+                        <th class="py-3 px-4 text-right">Операции на Диске</th>
+                        <th class="py-3 px-4 text-right">Мессенджер (звонки / чаты)</th>
+                        <th class="py-3 px-4 text-right">Телемост (встречи / мин.)</th>
+                        <th class="py-3 px-5 text-right"></th>
+                    </tr>
+                    </thead>
+                    <tbody id="users-tbody" class="divide-y divide-slate-200/70 dark:divide-slate-800/70 text-sm tabular-nums">
+                    <tr>
+                        <td colspan="7" class="py-8 text-center text-slate-400 dark:text-slate-500">Загрузка данных...</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                <span id="users-pagination-info">Показано 0 из 0</span>
+                <div class="flex gap-2">
+                    <button id="users-prev" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-slate-850 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition cursor-pointer">
+                        Назад
+                    </button>
+                    <button id="users-next" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-slate-850 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition cursor-pointer">
+                        Вперёд
+                    </button>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- View 2: Security audit logs -->
+    <div id="view-audit" class="hidden space-y-6">
+        <section class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                <h2 class="text-sm font-semibold text-slate-900 dark:text-white">Журнал аудит-событий Яндекс 360</h2>
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <input
+                            type="text"
+                            id="audit-user-filter"
+                            placeholder="User ID..."
+                            class="bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 w-44"
+                    >
+                    <input
+                            type="text"
+                            id="audit-event-filter"
+                            placeholder="Тип события (disk, mail...)"
+                            class="bg-slate-50 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 w-52"
+                    >
+                    <button id="btn-audit-search" class="bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-medium text-sm px-4 py-1.5 rounded-lg transition cursor-pointer">
+                        Найти
+                    </button>
+                </div>
+            </div>
+
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead>
+                    <tr class="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-850/60">
+                        <th class="py-3 px-5">Время (UTC)</th>
+                        <th class="py-3 px-4">User ID</th>
+                        <th class="py-3 px-4">Событие</th>
+                        <th class="py-3 px-5">Подробности (JSON)</th>
+                    </tr>
+                    </thead>
+                    <tbody id="audit-tbody" class="divide-y divide-slate-200/70 dark:divide-slate-800/70 text-sm">
+                    <tr>
+                        <td colspan="4" class="py-8 text-center text-slate-400 dark:text-slate-500">Загрузка аудит-логов...</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                <span id="audit-pagination-info">Показано 0 из 0</span>
+                <div class="flex gap-2">
+                    <button id="audit-prev" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-slate-850 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition cursor-pointer">
+                        Назад
+                    </button>
+                    <button id="audit-next" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-slate-850 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition cursor-pointer">
+                        Вперёд
+                    </button>
+                </div>
+            </div>
+        </section>
+    </div>
+</main>
+
+<!-- Employee detail modal -->
+<div id="user-modal" class="fixed inset-0 z-50 hidden bg-slate-900/50 dark:bg-slate-950/75 flex items-center justify-center p-4">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl max-w-6xl w-full max-h-[90vh] flex flex-col shadow-xl">
+        <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4">
+            <div>
+                <div class="flex items-center gap-2.5">
+                    <h3 id="modal-user-name" class="text-lg font-bold text-slate-900 dark:text-white">Сотрудник</h3>
+                    <span id="modal-user-badges" class="flex gap-1.5"></span>
+                </div>
+                <p id="modal-user-meta" class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">@nickname • ID: 000000</p>
+            </div>
+            <div class="flex items-center gap-2">
+                <button id="modal-open-audit" class="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-blue-600 dark:text-blue-400 border border-slate-300 dark:border-slate-700 text-xs font-medium px-3 py-1.5 rounded-lg transition cursor-pointer">
+                    Аудит-логи сотрудника
+                </button>
+                <button id="modal-close" aria-label="Закрыть" class="text-slate-400 hover:text-slate-800 dark:hover:text-white p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">
+                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M18 6L6 18M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+
+        <div class="p-6 overflow-y-auto space-y-5">
+            <!-- Last usage dates per service -->
+            <div id="modal-last-usage" class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs"></div>
+
+            <!-- Employee daily activity bar chart -->
+            <div class="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+                <h4 class="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">Активность по дням</h4>
+                <div id="modal-user-chart" class="min-h-[210px]"></div>
+            </div>
+
+            <!-- Full daily metrics breakdown table -->
+            <div class="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                <table class="w-full text-left border-collapse text-xs tabular-nums">
+                    <thead>
+                    <tr class="bg-slate-100/80 dark:bg-slate-850 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                        <th rowspan="2" class="py-2.5 px-3 border-r border-slate-200 dark:border-slate-800">Дата</th>
+                        <th colspan="4" class="py-1.5 px-2 text-center border-r border-slate-200 dark:border-slate-800">Почта</th>
+                        <th colspan="3" class="py-1.5 px-2 text-center border-r border-slate-200 dark:border-slate-800">Диск</th>
+                        <th colspan="3" class="py-1.5 px-2 text-center border-r border-slate-200 dark:border-slate-800">Мессенджер</th>
+                        <th colspan="4" class="py-1.5 px-2 text-center">Телемост</th>
+                    </tr>
+                    <tr class="bg-slate-50 dark:bg-slate-850/60 text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                        <th class="py-1.5 px-2 text-right">Отпр.</th>
+                        <th class="py-1.5 px-2 text-right">Получ.</th>
+                        <th class="py-1.5 px-2 text-right">Проч.</th>
+                        <th class="py-1.5 px-2 text-right border-r border-slate-200 dark:border-slate-800">Отв.</th>
+                        <th class="py-1.5 px-2 text-right">Загр.</th>
+                        <th class="py-1.5 px-2 text-right">Скач.</th>
+                        <th class="py-1.5 px-2 text-right border-r border-slate-200 dark:border-slate-800">Просм.</th>
+                        <th class="py-1.5 px-2 text-right">Звонки</th>
+                        <th class="py-1.5 px-2 text-right">Чаты</th>
+                        <th class="py-1.5 px-2 text-right border-r border-slate-200 dark:border-slate-800">Каналы</th>
+                        <th class="py-1.5 px-2 text-right">Встречи</th>
+                        <th class="py-1.5 px-2 text-right">Создано</th>
+                        <th class="py-1.5 px-2 text-right">Мин. (ср.)</th>
+                        <th class="py-1.5 px-2 text-right">Эфиры</th>
+                    </tr>
+                    </thead>
+                    <tbody id="modal-stats-tbody" class="divide-y divide-slate-200 dark:divide-slate-800"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

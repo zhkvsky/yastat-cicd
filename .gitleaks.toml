@@ -1,0 +1,13 @@
+title = "YaStat Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow non-secret local dev placeholders and unit test fixtures"
+paths = [
+  '''^\.env\.example$''',
+  '''^docker-compose\.yaml$''',
+  '''_test\.go$''',
+  '''^docs/''',
+]
